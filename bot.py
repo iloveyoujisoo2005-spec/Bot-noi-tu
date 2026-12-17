@@ -1,0 +1,133 @@
+import os
+import sqlite3
+import discord
+from discord.ext import commands
+
+TOKEN = os.environ["DISCORD_TOKEN"]
+
+intents = discord.Intents.default()
+intents.message_content = True
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+conn = sqlite3.connect("noitu.db")
+cursor = conn.cursor()
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS diem (
+    user_id INTEGER PRIMARY KEY,
+    ten TEXT,
+    so_diem INTEGER DEFAULT 0
+)
+""")
+conn.commit()
+
+def tai_tudien():
+    try:
+        with open("tudien.txt", "r", encoding="utf-8") as f:
+            return {line.strip().lower() for line in f if line.strip()}
+    except FileNotFoundError:
+        return set()
+
+tudien = tai_tudien()
+tu_hien_tai = None
+da_dung = set()
+
+def cong_diem(user_id, ten):
+    cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    if row:
+        cursor.execute(
+            "UPDATE diem SET ten = ?, so_diem = so_diem + 1 WHERE user_id = ?",
+            (ten, user_id),
+        )
+    else:
+        cursor.execute(
+            "INSERT INTO diem (user_id, ten, so_diem) VALUES (?, ?, 1)",
+            (user_id, ten),
+        )
+    conn.commit()
+
+@bot.event
+async def on_ready():
+    print(f"Bot đã online với tên: {bot.user}")
+
+@bot.command()
+async def batdau(ctx, *, tu_khoi_dau: str = "con mèo"):
+    global tu_hien_tai, da_dung
+    tu = tu_khoi_dau.strip().lower()
+    if len(tu.split()) != 2:
+        await ctx.send("Vui lòng nhập một từ ghép gồm đúng 2 tiếng, ví dụ: `!batdau con mèo`")
+        return
+    tu_hien_tai = tu
+    da_dung = {tu}
+    await ctx.send(f"Bắt đầu nối từ! Từ khởi đầu là: **{tu_hien_tai}**")
+
+@bot.command()
+async def themtu(ctx, *, tu_moi: str):
+    global tudien
+    tu = tu_moi.strip().lower()
+    if len(tu.split()) != 2:
+        await ctx.send("Chỉ thêm từ ghép gồm đúng 2 tiếng thôi nhé.")
+        return
+    if tu in tudien:
+        await ctx.send(f"Từ **{tu}** đã có trong từ điển rồi.")
+        return
+    tudien.add(tu)
+    with open("tudien.txt", "a", encoding="utf-8") as f:
+        f.write(f"\n{tu}")
+    await ctx.send(f"Đã thêm từ **{tu}** vào từ điển!")
+
+@bot.command()
+async def bxh(ctx):
+    cursor.execute("SELECT ten, so_diem FROM diem ORDER BY so_diem DESC LIMIT 10")
+    rows = cursor.fetchall()
+    if not rows:
+        await ctx.send("Chưa có ai ghi điểm trong bảng xếp hạng.")
+        return
+    msg = "**Bảng xếp hạng nối từ:**\n"
+    for i, (ten, so_diem) in enumerate(rows, start=1):
+        msg += f"{i}. {ten} — {so_diem} điểm\n"
+    await ctx.send(msg)
+
+@bot.event
+async def on_message(message):
+    global tu_hien_tai, da_dung
+    if message.author.bot:
+        return
+
+    ctx = await bot.get_context(message)
+    if ctx.valid:
+        await bot.process_commands(message)
+        return
+
+    if tu_hien_tai and not message.content.startswith("!"):
+        tu_nguoi_choi = message.content.strip().lower()
+        cac_tieng_cu = tu_hien_tai.split()
+        cac_tieng_moi = tu_nguoi_choi.split()
+
+        if len(cac_tieng_moi) != 2:
+            return
+
+        if cac_tieng_moi[0] != cac_tieng_cu[-1]:
+            await message.channel.send(
+                f"Chưa đúng luật! Từ tiếp theo phải bắt đầu bằng tiếng **{cac_tieng_cu[-1]}**."
+            )
+            return
+
+        if tu_nguoi_choi in da_dung:
+            await message.channel.send(f"Từ **{tu_nguoi_choi}** đã được dùng rồi!")
+            return
+
+        if tudien and tu_nguoi_choi not in tudien:
+            await message.channel.send(
+                f"Từ **{tu_nguoi_choi}** chưa có trong từ điển (dùng `!themtu {tu_nguoi_choi}` nếu muốn thêm)."
+            )
+            return
+
+        tu_hien_tai = tu_nguoi_choi
+        da_dung.add(tu_nguoi_choi)
+        cong_diem(message.author.id, message.author.display_name)
+        await message.channel.send(
+            f"Hợp lệ! Nối tiếp bằng tiếng **{tu_nguoi_choi.split()[-1]}** (+1 điểm cho {message.author.display_name})."
+        )
+
+bot.run(TOKEN)
