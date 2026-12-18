@@ -152,20 +152,21 @@ async def on_message(message):
         cac_tieng_cu = tu_hien_tai.split()
         cac_tieng_moi = tu_nguoi_choi.split()
 
-        if len(cac_tieng_moi) != 2:
+    if len(cac_tieng_moi) != 2:
             return
 
-        if cac_tieng_moi[0] != cac_tieng_cu[-1]:
+    if cac_tieng_moi[0] != cac_tieng_cu[-1]:
+            tru_diem(message.author.id, message.author.display_name, 1)
             await message.channel.send(
                 f"Chưa đúng luật! Từ tiếp theo phải bắt đầu bằng tiếng **{cac_tieng_cu[-1]}**."
             )
             return
 
-        if tu_nguoi_choi in da_dung:
+    if tu_nguoi_choi in da_dung:
             await message.channel.send(f"Từ **{tu_nguoi_choi}** đã được dùng rồi!")
             return
 
-        if tudien and tu_nguoi_choi not in tudien:
+    if tudien and tu_nguoi_choi not in tudien:
             await message.channel.send(
                 f"Từ **{tu_nguoi_choi}** chưa có trong từ điển (dùng `!themtu {tu_nguoi_choi}` nếu muốn thêm)."
             )
