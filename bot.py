@@ -69,13 +69,21 @@ async def batdau(ctx, *, tu_dau: str = None):
 @bot.command()
 async def themtu(ctx, *, tu_moi: str):
     global tudien
-    tu = tu_moi.strip().lower()
-    if len(tu.split()) != 2:
-        await ctx.send("Chỉ thêm từ ghép gồm đúng 2 tiếng thôi nhé.")
+    tu = " ".join(tu_moi.strip().lower().split())
+    parts = tu.split()
+
+    if len(parts) != 2 or not all(p.isalpha() for p in parts):
+        await ctx.send("Chỉ thêm từ ghép gồm đúng 2 tiếng chữ cái (không số/ký tự lạ).")
         return
+
+    if parts[0] == parts[1]:
+        await ctx.send("Từ này có vẻ không hợp lệ, hãy thử từ khác.")
+        return
+
     if tu in tudien:
-        await ctx.send(f"Từ **{tu}** đã có trong từ điển rồi.")
+        await ctx.send(f"Từ **{tu}** đã có trong từ điển.")
         return
+
     tudien.add(tu)
     with open("tudien.txt", "a", encoding="utf-8") as f:
         f.write(f"\n{tu}")
