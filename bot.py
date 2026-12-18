@@ -72,6 +72,7 @@ def tru_diem(user_id, ten, so_diem=1):
 @bot.event
 async def on_ready():
     print(f"Bot đã online với tên: {bot.user}")
+    print("BOT_STARTED", flush=True)
 
 @bot.command()
 async def batdau(ctx, *, tu_dau: str = None):
@@ -139,6 +140,7 @@ async def diem(ctx, member: discord.Member = None):
 @bot.event
 async def on_message(message):
     global tu_hien_tai, da_dung
+        print("MSG:", message.content, flush=True)
     if message.author.bot:
         return
 
