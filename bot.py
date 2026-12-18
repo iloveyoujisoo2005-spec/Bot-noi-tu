@@ -54,7 +54,7 @@ def cong_diem(user_id, ten):
             (user_id, ten),
         )
     conn.commit()
-     def tru_diem(user_id, ten, so_diem=1):
+def tru_diem(user_id, ten, so_diem=1):
     cursor.execute(
         """
         UPDATE diem
