@@ -32,7 +32,7 @@ tudien = tai_tudien()
 tu_hien_tai = None
 da_dung = set()
 TU_CAM = {
-    "địt", "đụ", "đéo", "lồn", "cặc", "buồi", "cc", "vl", "vcl", "dm", "đm", "cl", "dkm", "đkm"
+    "ngu lồn", "óc lồn", "óc cặc", "địt", "đụ", "đéo", "lồn", "cặc", "buồi", "cc", "vl", "vcl", "dm", "đm", "cl", "dkm", "đkm"
 }
 
 def chua_tu_cam(tu: str) -> bool:
