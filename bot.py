@@ -31,7 +31,15 @@ def tai_tudien():
 tudien = tai_tudien()
 tu_hien_tai = None
 da_dung = set()
+TU_CAM = {
+    "địt", "đụ", "đéo", "lồn", "cặc", "buồi", "cc", "vl", "vcl", "dm", "đm", "cl", "dkm", "đkm"
+}
 
+def chua_tu_cam(tu: str) -> bool:
+    parts = tu.split()
+    if tu in TU_CAM:
+        return True
+    return any(p in TU_CAM for p in parts)
 def cong_diem(user_id, ten):
     cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
@@ -75,7 +83,9 @@ async def themtu(ctx, *, tu_moi: str):
     if len(parts) != 2 or not all(p.isalpha() for p in parts):
         await ctx.send("Chỉ thêm từ ghép gồm đúng 2 tiếng chữ cái (không số/ký tự lạ).")
         return
-
+        if chua_tu_cam(tu):
+            await ctx.send("Từ này không được phép thêm vào từ điển.")
+            return
     if parts[0] == parts[1]:
         await ctx.send("Từ này có vẻ không hợp lệ, hãy thử từ khác.")
         return
