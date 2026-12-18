@@ -169,7 +169,7 @@ async def on_message(message):
 
     if tudien and tu_nguoi_choi not in tudien:
             tru_diem(message.author.id, message.author.display_name, 1)
-                        await message.channel.send(f"Từ **{tu_nguoi_choi}** chưa có trong từ điển (-1 điểm)!")
+            await message.channel.send(f"Từ **{tu_nguoi_choi}** chưa có trong từ điển (-1 điểm)!")
             return
 
         tu_hien_tai = tu_nguoi_choi
