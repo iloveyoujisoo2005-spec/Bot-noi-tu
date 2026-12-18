@@ -41,12 +41,16 @@ def chua_tu_cam(tu: str) -> bool:
         return True
     return any(p in TU_CAM for p in parts)
 def cong_diem(user_id, ten, so_diem=1):
-    cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
+    cursor.execute(
+        "SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
     if row:
-        cursor.execute(
-            "UPDATE diem SET ten = ?, so_diem = so_diem + ? WHERE user_id = ?",
-            (ten, so_diem, user_id),
+    cursor.execute(
+        """
+        UPDATE diem
+        SET ten = ?, so_diem = so_diem + ? 
+        WHERE user_id = ?",
+        (ten, so_diem, user_id),
         )
     else:
         cursor.execute(
