@@ -140,7 +140,7 @@ async def diem(ctx, member: discord.Member = None):
 @bot.event
 async def on_message(message):
     global tu_hien_tai, da_dung
-        print("MSG:", message.content, flush=True)
+    print("MSG:", message.content, flush=True)
     if message.author.bot:
         return
 
