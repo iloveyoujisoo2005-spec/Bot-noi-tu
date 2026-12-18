@@ -1,200 +1,205 @@
 import os
+import random
 import sqlite3
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 import discord
 from discord.ext import commands
-import random
-import threading
+
 TOKEN = os.environ["DISCORD_TOKEN"]
 
 intents = discord.Intents.default()
 intents.message_content = True
+
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-conn = sqlite3.connect("noitu.db")
+# --- SQLite ---
+conn = sqlite3.connect("noitu.db", check_same_thread=False)
 cursor = conn.cursor()
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS diem (
-    user_id INTEGER PRIMARY KEY,
-    ten TEXT,
-    so_diem INTEGER DEFAULT 0
+cursor.execute(
+    "CREATE TABLE IF NOT EXISTS diem ("
+    "user_id INTEGER PRIMARY KEY, "
+    "ten TEXT, "
+    "so_diem INTEGER DEFAULT 0)"
 )
-""")
 conn.commit()
 
-def tai_tudien():
-    try:
-        with open("tudien.txt", "r", encoding="utf-8") as f:
-            return {line.strip().lower() for line in f if line.strip()}
-    except FileNotFoundError:
-        return set()
 
-tudien = tai_tudien()
-tu_hien_tai = None
-da_dung = set()
-TU_CAM = {
-    "ngu lồn", "óc lồn", "óc cặc", "địt", "đụ", "đéo", "lồn", "cặc", "buồi", "cc", "vl", "vcl", "dm", "đm", "cl", "dkm", "đkm"
-}
-
-def chua_tu_cam(tu: str) -> bool:
-    parts = tu.split()
-    if tu in TU_CAM:
-        return True
-    return any(p in TU_CAM for p in parts)
-def cong_diem(user_id, ten, so_diem=1):
-    cursor.execute(
-        "SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
+def doi_diem(user_id: int, ten: str, delta: int) -> int:
+    cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
-    if row:
-      cursor.execute(
-        """
-        UPDATE diem
-        SET ten = ?, so_diem = so_diem + ? 
-        WHERE user_id = ?
-        """,
-        (ten, so_diem, user_id),
-        )
-    else:
+    if row is None:
+        moi = delta
         cursor.execute(
             "INSERT INTO diem (user_id, ten, so_diem) VALUES (?, ?, ?)",
-            (user_id, ten, so_diem),
+            (user_id, ten, moi),
         )
-    conn.commit()
-def tru_diem(user_id, ten, so_diem=1):
-    cursor.execute(
-        """
-        UPDATE diem
-        SET ten = ?, so_diem = MAX(0, so_diem - ?)
-        WHERE user_id = ?
-        """,
-        (ten, so_diem, user_id),
-    )
-    if cursor.rowcount == 0:
+    else:
+        moi = row[0] + delta
         cursor.execute(
-            "INSERT INTO diem (user_id, ten, so_diem) VALUES (?, ?, 0)",
-            (user_id, ten),
+            "UPDATE diem SET ten = ?, so_diem = ? WHERE user_id = ?",
+            (ten, moi, user_id),
         )
     conn.commit()
+    return moi
+
+
+# --- Từ điển (tự nạp nếu có tu_dien.txt, không có thì vẫn chạy) ---
+def tai_tu_dien() -> set[str]:
+    path = "tu_dien.txt"
+    if not os.path.exists(path):
+        return set()
+    with open(path, "r", encoding="utf-8") as f:
+        return {line.strip().lower() for line in f if line.strip()}
+
+
+TU_DIEN = tai_tu_dien()
+TU_KHOI_DAU_MAC_DINH = [
+    "con mèo", "bầu trời", "dòng sông", "hoa hồng", "ánh nắng",
+    "ngôi sao", "mặt trăng", "cơn gió", "cánh diều", "mùa thu",
+]
+
+# --- Trạng thái ván theo kênh (channel_id) ---
+# { channel_id: {"hien_tai": "con mèo", "da_dung": {"con mèo"}} }
+VAN_CHOI: dict[int, dict] = {}
+DELETE_SECONDS = 5
+
+
 @bot.event
 async def on_ready():
-    print(f"Bot đã online với tên: {bot.user}")
+    print(f"Bot đã online với tên: {bot.user}", flush=True)
     print("BOT_STARTED", flush=True)
 
-@bot.command()
-async def batdau(ctx, *, tu_dau: str = None):
-    global tu_hien_tai, da_dung
-    if tu_dau:
-        tu = tu_dau.strip().lower()
+
+@bot.command(name="start")
+async def start_game(ctx: commands.Context, *, tu_nhap: str = None):
+    if tu_nhap:
+        tu = " ".join(tu_nhap.strip().lower().split())
         if len(tu.split()) != 2:
-            await ctx.send("Từ khởi đầu phải gồm đúng 2 tiếng (ví dụ: `!batdau bầu trời`).")
+            await ctx.send(
+                "Từ khởi đầu phải gồm đúng 2 tiếng (ví dụ: `!start bầu trời`).",
+                delete_after=DELETE_SECONDS,
+            )
+            return
+        if TU_DIEN and tu not in TU_DIEN:
+            await ctx.send(
+                f"Từ **{tu}** không có trong từ điển.",
+                delete_after=DELETE_SECONDS,
+            )
             return
     else:
-        tu = random.choice(list(tudien)) if tudien else "con mèo"
+        if TU_DIEN:
+            tu_2_tieng = [t for t in TU_DIEN if len(t.split()) == 2]
+            tu = random.choice(tu_2_tieng) if tu_2_tieng else random.choice(list(TU_DIEN))
+        else:
+            tu = random.choice(TU_KHOI_DAU_MAC_DINH)
 
-    tu_hien_tai = tu
-    da_dung = {tu}
-    await ctx.send(f"Bắt đầu nối từ! Từ khởi đầu là: **{tu}**")
+    VAN_CHOI[ctx.channel.id] = {"hien_tai": tu, "da_dung": {tu}}
+    await ctx.send(f"Bắt đầu nối từ! Từ đầu tiên: **{tu}**")
 
-@bot.command()
-async def themtu(ctx, *, tu_moi: str):
-    global tudien
-    tu = " ".join(tu_moi.strip().lower().split())
-    parts = tu.split()
 
-    if len(parts) != 2 or not all(p.isalpha() for p in parts):
-        await ctx.send("Chỉ thêm từ ghép gồm đúng 2 tiếng chữ cái (không số/ký tự lạ).")
-        return
-        if chua_tu_cam(tu):
-            await ctx.send("Từ này không được phép thêm vào từ điển.")
-            return
-    if parts[0] == parts[1]:
-        await ctx.send("Từ này có vẻ không hợp lệ, hãy thử từ khác.")
-        return
-
-    if tu in tudien:
-        await ctx.send(f"Từ **{tu}** đã có trong từ điển.")
-        return
-
-    tudien.add(tu)
-    with open("tudien.txt", "a", encoding="utf-8") as f:
-        f.write(f"\n{tu}")
-    await ctx.send(f"Đã thêm từ **{tu}** vào từ điển!")
-
-@bot.command()
-async def bxh(ctx):
-    cursor.execute("SELECT ten, so_diem FROM diem ORDER BY so_diem DESC LIMIT 10")
-    rows = cursor.fetchall()
-    if not rows:
-        await ctx.send("Chưa có ai ghi điểm trong bảng xếp hạng.")
-        return
-    msg = "**Bảng xếp hạng nối từ:**\n"
-    for i, (ten, so_diem) in enumerate(rows, start=1):
-        msg += f"{i}. {ten} — {so_diem} điểm\n"
-    await ctx.send(msg)
-@bot.command()
-async def diem(ctx, member: discord.Member = None):
+@bot.command(name="diem")
+async def xem_diem(ctx: commands.Context, member: discord.Member = None):
     target = member or ctx.author
-    cursor.execute(
-        "SELECT so_diem FROM diem WHERE ten = ? OR ten = ?",
-        (target.display_name, target.name),
-    )
+    cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (target.id,))
     row = cursor.fetchone()
-    if not row:
-        await ctx.send(f"{target.display_name} chưa có điểm trong bảng.")
+    if row is None:
+        await ctx.send(f"**{target.display_name}** chưa có điểm (0 điểm).")
         return
     await ctx.send(f"**{target.display_name}** hiện có **{row[0]}** điểm.")
+
+
+@bot.command(name="bxh")
+async def bang_xep_hang(ctx: commands.Context):
+    cursor.execute(
+        "SELECT ten, so_diem FROM diem ORDER BY so_diem DESC LIMIT 10"
+    )
+    rows = cursor.fetchall()
+    if not rows:
+        await ctx.send("Chưa có dữ liệu bảng xếp hạng.")
+        return
+
+    lines = ["**🏆 BẢNG XẾP HẠNG NỐI TỪ**"]
+    for i, (ten, so_diem) in enumerate(rows, start=1):
+        lines.append(f"{i}. **{ten}** — {so_diem} điểm")
+    await ctx.send("\n".join(lines))
+
+
 @bot.event
-async def on_message(message):
-    global tu_hien_tai, da_dung
-    print("MSG:", message.content, flush=True)
+async def on_message(message: discord.Message):
     if message.author.bot:
         return
 
-    ctx = await bot.get_context(message)
-    if ctx.valid:
+    if message.content.startswith("!"):
         await bot.process_commands(message)
         return
 
-    if tu_hien_tai and not message.content.startswith("!"):
-        tu_nguoi_choi = message.content.strip().lower()
-        cac_tieng_cu = tu_hien_tai.split()
-        cac_tieng_moi = tu_nguoi_choi.split()
+    van = VAN_CHOI.get(message.channel.id)
+    if not van:
+        return
 
-    if len(cac_tieng_moi) != 2:
-            return
+    tu_moi = " ".join(message.content.strip().lower().split())
+    tieng_moi = tu_moi.split()
+    if len(tieng_moi) != 2:
+        return
 
-    if cac_tieng_moi[0] != cac_tieng_cu[-1]:
-            tru_diem(message.author.id, message.author.display_name, 1)
-            await message.channel.send(
-                f"Chưa đúng luật! Từ tiếp theo phải bắt đầu bằng tiếng **{cac_tieng_cu[-1]}**."
-            )
-            return
+    tieng_cu = van["hien_tai"].split()
+    user_id = message.author.id
+    ten = message.author.display_name
 
-    if tu_nguoi_choi in da_dung:
-            tru_diem(message.author.id, message.author.display_name, 1)
-            await message.channel.send(f"Từ **{tu_nguoi_choi}** đã được dùng rồi!")
-            return
+    # 1. Sai tiếng nối
+    if tieng_moi[0] != tieng_cu[-1]:
+        tong = doi_diem(user_id, ten, -1)
+        await message.channel.send(
+            f"❌ Sai luật! Phải nối tiếng **{tieng_cu[-1]}**. {message.author.mention} -1 điểm (hiện: **{tong}**).",
+            delete_after=DELETE_SECONDS,
+        )
+        return
 
-    if tudien and tu_nguoi_choi not in tudien:
-            tru_diem(message.author.id, message.author.display_name, 1)
-            await message.channel.send(f"Từ **{tu_nguoi_choi}** chưa có trong từ điển (-1 điểm)!")
-            return
-            print("DEBUG_BEFORE_CONG", tu_nguoi_choi, tu_nguoi_choi in tudien, flush=True)
-            tu_hien_tai = tu_nguoi_choi
-            da_dung.add(tu_nguoi_choi)
-            cong_diem(message.author.id, message.author.display_name)
-            await message.channel.send(f"Hợp lệ! Nối tiếp bằng tiếng **{tu_nguoi_choi.split()[+1]}** (+1 điểm cho {message.author.display_name}).")
-from http.server import HTTPServer, BaseHTTPRequestHandler
+    # 2. Trùng từ đã dùng
+    if tu_moi in van["da_dung"]:
+        tong = doi_diem(user_id, ten, -1)
+        await message.channel.send(
+            f"❌ Từ **{tu_moi}** đã dùng rồi! {message.author.mention} -1 điểm (hiện: **{tong}**).",
+            delete_after=DELETE_SECONDS,
+        )
+        return
 
-class DummyHandler(BaseHTTPRequestHandler):
+    # 3. Không có trong từ điển (nếu có file tu_dien.txt)
+    if TU_DIEN and tu_moi not in TU_DIEN:
+        tong = doi_diem(user_id, ten, -1)
+        await message.channel.send(
+            f"❌ Từ **{tu_moi}** không có trong từ điển! {message.author.mention} -1 điểm (hiện: **{tong}**).",
+            delete_after=DELETE_SECONDS,
+        )
+        return
+
+    # Hợp lệ -> cộng điểm & cập nhật ván
+    van["hien_tai"] = tu_moi
+    van["da_dung"].add(tu_moi)
+    tong = doi_diem(user_id, ten, +1)
+    await message.channel.send(
+        f"✅ **{tu_moi}** hợp lệ! {message.author.mention} +1 điểm (hiện: **{tong}**).",
+        delete_after=DELETE_SECONDS,
+    )
+
+
+# --- Dummy server cho Render ---
+class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"Bot is running!")
+        self.wfile.write(b"OK")
 
-def run_dummy_server():
+    def log_message(self, format, *args):
+        return
+
+
+def run_web():
     port = int(os.environ.get("PORT", 10000))
-    server = HTTPServer(("0.0.0.0", port), DummyHandler)
-    server.serve_forever()
+    HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
-threading.Thread(target=run_dummy_server, daemon=True).start()
+
+threading.Thread(target=run_web, daemon=True).start()
 bot.run(TOKEN)
