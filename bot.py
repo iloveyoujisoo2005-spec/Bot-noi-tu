@@ -174,7 +174,14 @@ async def batdau(ctx: commands.Context, *, tu_khoi_dau: str | None = None):
         f"🎮 Bắt đầu nối từ! Từ đầu tiên: **{tu_dau}** — hãy nối từ bắt đầu bằng **{cuoi}**.",
         delay=10,
     )
+@bot.command(name="dung", aliases=["stop"])
+async def dung(ctx: commands.Context):
+    game = games.pop(ctx.channel.id, None)
+    if not game:
+        await gui_tam(ctx, "ℹ️ Hiện không có ván nối từ nào đang chạy ở kênh này.")
+        return
 
+    await ctx.send(f"🛑 Đã dừng ván nối từ (từ cuối cùng: **{game['hien_tai']}**).")
 
 @bot.command(name="themtu")
 async def themtu(ctx: commands.Context, *, tu_moi: str | None = None):
