@@ -1,176 +1,207 @@
+import json
 import os
 import random
-import sqlite3
-import threading
+import re
 import unicodedata
-from http.server import BaseHTTPRequestHandler, HTTPServer
-
 import discord
 from discord.ext import commands
 
-TOKEN = os.environ["DISCORD_TOKEN"]
+TOKEN = os.getenv("DISCORD_TOKEN", "DIEN_TOKEN_CUA_BAN_VAO_DAY")
+
+DICT_FILE = "tudien.txt"
+SCORES_FILE = "scores.json"
+
+# Thời gian tự xóa thông báo (giây) để tránh loãng chat
+AUTO_DELETE_SECONDS = 5
+
+# Điểm cộng / trừ (cho phép điểm âm)
+POINTS_CORRECT = 1
+POINTS_WRONG = 1
+
+# Danh sách từ cấm cơ bản (mở rộng thêm nếu cần)
+BANNED_WORDS = {
+    "dm", "dmm", "đm", "đmm", "vl", "vcl", "địt", "dit", "đụ", "du",
+    "lồn", "lon", "cặc", "cac", "buồi", "buoi", "đéo", "deo", "chó",
+    "ngu", "óc chó", "khốn nạn", "đĩ", "cave", "fck", "fuck", "shit",
+}
 
 intents = discord.Intents.default()
 intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# --- SQLite ---
-conn = sqlite3.connect("noitu.db", check_same_thread=False)
-cursor = conn.cursor()
-cursor.execute(
-    "CREATE TABLE IF NOT EXISTS diem ("
-    "user_id INTEGER PRIMARY KEY, "
-    "ten TEXT, "
-    "so_diem INTEGER DEFAULT 0)"
-)
-conn.commit()
+# Trạng thái game theo từng kênh:
+# channel_id -> {"active": bool, "current_word": str, "used_words": set[str]}
+games: dict[int, dict] = {}
 
 
-def chuan_hoa(text: str) -> str:
+def normalize_text(text: str) -> str:
     text = unicodedata.normalize("NFC", text.strip().lower())
-    return " ".join(text.split())
+    text = re.sub(r"\s+", " ", text)
+    return text
 
 
-def doi_diem(user_id: int, ten: str, delta: int) -> int:
-    cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
-    row = cursor.fetchone()
-    if row is None:
-        moi = delta
-        cursor.execute(
-            "INSERT INTO diem (user_id, ten, so_diem) VALUES (?, ?, ?)",
-            (user_id, ten, moi),
-        )
-    else:
-        moi = row[0] + delta
-        cursor.execute(
-            "UPDATE diem SET ten = ?, so_diem = ? WHERE user_id = ?",
-            (ten, moi, user_id),
-        )
-    conn.commit()
-    return moi
+def load_dictionary() -> set[str]:
+    if not os.path.exists(DICT_FILE):
+        return set()
+    with open(DICT_FILE, "r", encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    return {normalize_text(line) for line in lines if line.strip()}
 
 
-# --- Danh sách từ tục tĩu / không hợp lệ (luôn bị loại trừ) ---
-TU_CAM = {
-    "địt", "đụ", "đéo", "lồn", "cặc", "buồi", "cc", "cl", "vl",
-    "ngu ngốc", "óc chó", "đồ điên", "khốn nạn",
-}
+def save_dictionary(words: set[str]) -> None:
+    with open(DICT_FILE, "w", encoding="utf-8") as f:
+        for word in sorted(words):
+            f.write(word + "\n")
 
 
-def la_tu_tuc_tiu(tu: str) -> bool:
-    tu = chuan_hoa(tu)
-    if tu in TU_CAM:
-        return True
-    return any(tieng in TU_CAM for tieng in tu.split())
+def load_scores() -> dict[str, int]:
+    if not os.path.exists(SCORES_FILE):
+        return {}
+    with open(SCORES_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
 
 
-# --- Từ điển hợp lệ (chỉ giữ từ sạch, không tự ghi thêm từ mới từ chat) ---
-TU_DIEN_SACH = {
-    "con mèo", "mèo con", "con chó", "chó con", "con gà", "gà con", "con vịt", "vịt con",
-    "con cá", "cá vàng", "cá heo", "con chim", "chim én", "chim sẻ", "con bướm", "bướm đêm",
-    "con ong", "ong mật", "con voi", "voi con", "con hổ", "hổ con", "con báo", "báo đốm",
-    "con ngựa", "ngựa vằn", "con bò", "bò sữa", "con trâu", "trâu rừng", "con dê", "dê núi",
-    "con thỏ", "thỏ trắng", "con sóc", "sóc nâu", "con nai", "nai vàng", "con hươu", "hươu cao",
-    "bầu trời", "trời xanh", "xanh biếc", "biếc xanh", "mây trắng", "trắng xóa", "nắng vàng", "vàng óng",
-    "ánh nắng", "nắng mai", "mai vàng", "gió mát", "mát mẻ", "cơn gió", "gió mùa", "mùa thu",
-    "thu sang", "mùa đông", "đông lạnh", "mùa xuân", "xuân về", "mùa hạ", "hạ chí",
-    "ngôi sao", "sao băng", "băng giá", "mặt trăng", "trăng rằm", "rằm tháng", "mặt trời", "trời mưa",
-    "mưa rào", "rào rạt", "cầu vồng", "vồng sáng", "dòng sông", "sông hồng", "hồng đào", "đào hoa",
-    "hoa hồng", "hồng nhung", "hoa cúc", "cúc họa", "hoa lan", "lan rừng", "rừng cây", "cây xanh",
-    "xanh lá", "lá vàng", "vàng thu", "cánh đồng", "đồng lúa", "lúa chín", "chín vàng",
-    "cánh diều", "diều giấy", "giấy trắng", "biển xanh", "xanh ngắt", "sóng biển", "biển cả",
-    "hòn đảo", "đảo xa", "xa xôi", "núi cao", "cao nguyên", "nguyên sơ", "thác nước", "nước trong",
-    "trong veo", "suối nguồn", "nguồn nước", "bình minh", "minh bạch", "hoàng hôn", "hôn lễ",
-    "nhà cửa", "cửa sổ", "sổ tay", "tay nghề", "nghề nghiệp", "bàn ghế", "ghế gỗ", "gỗ lim",
-    "đèn bàn", "bàn học", "học bài", "bài thơ", "thơ ca", "ca nhạc", "nhạc cụ", "cụ già",
-    "sách vở", "vở ghi", "ghi chép", "bút mực", "mực tím", "tím biếc", "màu sắc", "sắc đẹp",
-    "đẹp trai", "trai xinh", "xinh gái", "gái ngoan", "ngoan hiền", "hiền lành", "lành tính",
-    "bạn bè", "bè bạn", "thầy cô", "cô giáo", "giáo viên", "học sinh", "sinh viên", "viên chức",
-    "gia đình", "đình làng", "làng quê", "quê hương", "hương thơm", "thơm ngát", "ngát hương",
-    "cơm ngon", "ngon miệng", "miệng cười", "cười tươi", "tươi tắn", "trứng gà", "gà rán",
-    "cà chua", "chua ngọt", "ngọt ngào", "trà sữa", "sữa tươi", "bánh mì", "mì tôm",
-    "xe máy", "máy bay", "bay cao", "xe đạp", "đạp xe", "tàu hỏa", "hỏa tốc", "đường phố",
-    "phố cổ", "cổ kính", "kính mắt", "mắt kính", "điện thoại", "thoại bàn", "máy tính", "tính toán",
-    "thời gian", "gian nan", "nan giải", "giải trí", "trí tuệ", "tuệ minh", "niềm vui", "vui vẻ",
-    "vẻ đẹp", "hạnh phúc", "phúc lộc", "lộc xuân", "bình yên", "yên bình", "may mắn", "mắn tài",
-}
+def save_scores(scores: dict[str, int]) -> None:
+    with open(SCORES_FILE, "w", encoding="utf-8") as f:
+        json.dump(scores, f, ensure_ascii=False, indent=2)
 
 
-def tai_tu_dien() -> set[str]:
-    tu_dien = set()
-    for t in TU_DIEN_SACH:
-        ch = chuan_hoa(t)
-        if len(ch.split()) == 2 and not la_tu_tuc_tiu(ch):
-            tu_dien.add(ch)
-
-    path = "tu_dien.txt"
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            for line in f:
-                ch = chuan_hoa(line)
-                if len(ch.split()) == 2 and not la_tu_tuc_tiu(ch):
-                    tu_dien.add(ch)
-    return tu_dien
+dictionary = load_dictionary()
+scores = load_scores()
 
 
-TU_DIEN = tai_tu_dien()
+def add_score(user_id: int, delta: int) -> int:
+    key = str(user_id)
+    scores[key] = scores.get(key, 0) + delta
+    save_scores(scores)
+    return scores[key]
 
-# --- Trạng thái ván theo kênh ---
-VAN_CHOI: dict[int, dict] = {}
-DELETE_SECONDS = 5
+
+def is_valid_vietnamese_word(word: str) -> tuple[bool, str]:
+    """Kiểm tra từ hợp lệ: 2 tiếng, chỉ chữ cái tiếng Việt, không ký tự đặc biệt, không tục tĩu."""
+    w = normalize_text(word)
+    parts = w.split(" ")
+
+    if len(parts) != 2:
+        return False, "từ phải gồm đúng 2 tiếng"
+
+    if not re.fullmatch(r"[a-zàáảãạăằắẳẵặâầấẩẫạđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ ]+", w):
+        return False, "có ký tự đặc biệt hoặc số"
+
+    if any(len(p) < 1 for p in parts):
+        return False, "từ không hợp lệ"
+
+    if w in BANNED_WORDS or any(p in BANNED_WORDS for p in parts):
+        return False, "từ tục tĩu hoặc bị cấm"
+
+    return True, "OK"
+
+
+async def send_temp(channel: discord.abc.Messageable, content: str, delay: int = AUTO_DELETE_SECONDS) -> None:
+    try:
+        await channel.send(content, delete_after=delay)
+    except discord.Forbidden:
+        pass
 
 
 @bot.event
 async def on_ready():
-    print(f"Bot đã online với tên: {bot.user}", flush=True)
-    print("BOT_STARTED", flush=True)
+    print(f"Bot đã đăng nhập: {bot.user} (ID: {bot.user.id}) | Số từ: {len(dictionary)}")
 
 
-@bot.command(name="start", aliases=["batdau"])
-async def start_game(ctx: commands.Context, *, tu_nhap: str = None):
-    if tu_nhap:
-        tu = chuan_hoa(tu_nhap)
-        if len(tu.split()) != 2:
-            await ctx.send(
-                "Từ khởi đầu phải gồm đúng 2 tiếng (ví dụ: `!start bầu trời`).",
-                delete_after=DELETE_SECONDS,
-            )
+@bot.command(name="batdau")
+async def cmd_batdau(ctx: commands.Context, *, custom_word: str | None = None):
+    """Bắt đầu ván nối từ: !batdau hoặc !batdau <từ đầu tiên>"""
+    channel_id = ctx.channel.id
+
+    if custom_word:
+        word = normalize_text(custom_word)
+        ok, reason = is_valid_vietnamese_word(word)
+        if not ok:
+            await send_temp(ctx.channel, f"❌ Từ **{word}** không hợp lệ ({reason}).")
             return
-        if la_tu_tuc_tiu(tu) or tu not in TU_DIEN:
-            await ctx.send(
-                f"Từ **{tu}** không hợp lệ hoặc không có trong từ điển.",
-                delete_after=DELETE_SECONDS,
-            )
+        if word not in dictionary:
+            await send_temp(ctx.channel, f"❌ Từ **{word}** không có trong từ điển.")
             return
+        start_word = word
     else:
-        tu = random.choice(list(TU_DIEN)) if TU_DIEN else "con mèo"
+        if not dictionary:
+            await send_temp(ctx.channel, "❌ File `tudien.txt` đang trống hoặc chưa có từ.")
+            return
+        start_word = random.choice(list(dictionary))
 
-    VAN_CHOI[ctx.channel.id] = {"hien_tai": tu, "da_dung": {tu}}
-    await ctx.send(f"Bắt đầu nối từ! Từ đầu tiên: **{tu}**")
+    games[channel_id] = {
+        "active": True,
+        "current_word": start_word,
+        "used_words": {start_word},
+    }
+
+    await ctx.send(
+        f"🎮 **Ván nối từ bắt đầu!**\n"
+        f"Từ khởi đầu: **`{start_word}`**\n"
+        f"Hãy nối tiếp bằng từ bắt đầu bằng tiếng **`{start_word.split()[-1]}`**."
+    )
+
+
+@bot.command(name="them")
+async def cmd_them(ctx: commands.Context, *, new_word: str | None = None):
+    """Thêm từ hợp lệ vào tudien.txt: !them <từ>"""
+    if not new_word:
+        await send_temp(ctx.channel, "❌ Từ này không hợp lệ, không thêm vào từ điển được.")
+        return
+
+    word = normalize_text(new_word)
+
+    if word in dictionary:
+        await send_temp(ctx.channel, f"ℹ️ Từ **`{word}`** đã có trong từ điển.")
+        return
+
+    ok, _ = is_valid_vietnamese_word(word)
+    if not ok:
+        await send_temp(ctx.channel, f"❌ Từ **`{word}`** không hợp lệ, không thêm vào từ điển được.")
+        return
+
+    dictionary.add(word)
+    save_dictionary(dictionary)
+    await send_temp(ctx.channel, f"✅ Đã thêm **`{word}`** vào từ điển.")
 
 
 @bot.command(name="diem")
-async def xem_diem(ctx: commands.Context, member: discord.Member = None):
+async def cmd_diem(ctx: commands.Context, member: discord.Member | None = None):
+    """Tra điểm cá nhân (hỗ trợ điểm âm): !diem [@user]"""
     target = member or ctx.author
-    cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (target.id,))
-    row = cursor.fetchone()
-    so_diem = 0 if row is None else row[0]
-    await ctx.send(f"**{target.display_name}** hiện có **{so_diem}** điểm.")
+    pts = scores.get(str(target.id), 0)
+    await ctx.send(f"📊 Điểm của **{target.display_name}**: **`{pts}`**")
 
 
 @bot.command(name="bxh")
-async def bang_xep_hang(ctx: commands.Context):
-    cursor.execute("SELECT ten, so_diem FROM diem ORDER BY so_diem DESC LIMIT 10")
-    rows = cursor.fetchall()
-    if not rows:
-        await ctx.send("Chưa có dữ liệu bảng xếp hạng.")
+async def cmd_bxh(ctx: commands.Context):
+    """Bảng xếp hạng top 10 (hỗ trợ điểm âm): !bxh"""
+    if not scores:
+        await ctx.send("🏆 Chưa có dữ liệu điểm nào.")
         return
 
-    lines = ["**🏆 BẢNG XẾP HẠNG NỐI TỪ**"]
-    for i, (ten, so_diem) in enumerate(rows, start=1):
-        lines.append(f"{i}. **{ten}** — {so_diem} điểm")
+    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:10]
+    lines = ["🏆 **Bảng xếp hạng nối từ**"]
+    for idx, (user_id_str, pts) in enumerate(ranked, start=1):
+        uid = int(user_id_str)
+        member = ctx.guild.get_member(uid) if ctx.guild else None
+        name = member.display_name if member else f"User {uid}"
+        lines.append(f"{idx}. **{name}** — `{pts}` điểm")
+
     await ctx.send("\n".join(lines))
+
+
+@bot.command(name="dung")
+async def cmd_dung(ctx: commands.Context):
+    """Dừng ván nối từ hiện tại"""
+    game = games.get(ctx.channel.id)
+    if not game or not game["active"]:
+        await send_temp(ctx.channel, "ℹ️ Hiện không có ván nào đang chạy.")
+        return
+    game["active"] = False
+    await ctx.send("🛑 Đã dừng ván nối từ.")
 
 
 @bot.event
@@ -182,80 +213,58 @@ async def on_message(message: discord.Message):
         await bot.process_commands(message)
         return
 
-    van = VAN_CHOI.get(message.channel.id)
-    if not van:
+    game = games.get(message.channel.id)
+    if not game or not game["active"]:
         return
 
-    tu_moi = chuan_hoa(message.content)
-    tieng_moi = tu_moi.split()
-    if len(tieng_moi) != 2:
-        return
+    guess = normalize_text(message.content)
+    current_word = game["current_word"]
+    needed_first_syllable = current_word.split()[-1]
+    guess_parts = guess.split(" ")
 
-    tieng_cu = van["hien_tai"].split()
-    user_id = message.author.id
-    ten = message.author.display_name
-
-    # 1. Từ tục tĩu / không hợp lệ
-    if la_tu_tuc_tiu(tu_moi):
-        tong = doi_diem(user_id, ten, -1)
-        await message.channel.send(
-            f"❌ Từ không hợp lệ! {message.author.mention} -1 điểm (hiện: **{tong}**).",
-            delete_after=DELETE_SECONDS,
+    # 1. Không có trong từ điển -> báo sai, trừ điểm, tự xóa
+    if guess not in dictionary:
+        new_pts = add_score(message.author.id, -POINTS_WRONG)
+        await send_temp(
+            message.channel,
+            f"❌ Sai rồi! **`{guess}`** không có trong từ điển. "
+            f"**{message.author.display_name}** `-{POINTS_WRONG}` điểm (hiện tại: `{new_pts}`).",
         )
         return
 
-    # 2. Không có trong từ điển (không tự thêm vào từ điển)
-    if tu_moi not in TU_DIEN:
-        tong = doi_diem(user_id, ten, -1)
-        await message.channel.send(
-            f"❌ Từ **{tu_moi}** không có trong từ điển! {message.author.mention} -1 điểm (hiện: **{tong}**).",
-            delete_after=DELETE_SECONDS,
+    # 2. Đã dùng trước đó -> báo sai, trừ điểm, tự xóa
+    if guess in game["used_words"]:
+        new_pts = add_score(message.author.id, -POINTS_WRONG)
+        await send_temp(
+            message.channel,
+            f"⚠️ Từ **`{guess}`** đã được dùng rồi! "
+            f"**{message.author.display_name}** `-{POINTS_WRONG}` điểm (hiện tại: `{new_pts}`).",
         )
         return
 
-    # 3. Sai tiếng nối
-    if tieng_moi[0] != tieng_cu[-1]:
-        tong = doi_diem(user_id, ten, -1)
-        await message.channel.send(
-            f"❌ Sai luật! Phải nối tiếng **{tieng_cu[-1]}**. {message.author.mention} -1 điểm (hiện: **{tong}**).",
-            delete_after=DELETE_SECONDS,
+    # 3. Sai tiếng nối -> báo sai, trừ điểm, tự xóa
+    if len(guess_parts) < 2 or guess_parts[0] != needed_first_syllable:
+        new_pts = add_score(message.author.id, -POINTS_WRONG)
+        await send_temp(
+            message.channel,
+            f"❌ Sai luật nối! Cần bắt đầu bằng **`{needed_first_syllable}`**. "
+            f"**{message.author.display_name}** `-{POINTS_WRONG}` điểm (hiện tại: `{new_pts}`).",
         )
         return
 
-    # 4. Trùng từ đã dùng
-    if tu_moi in van["da_dung"]:
-        tong = doi_diem(user_id, ten, -1)
-        await message.channel.send(
-            f"❌ Từ **{tu_moi}** đã dùng rồi! {message.author.mention} -1 điểm (hiện: **{tong}**).",
-            delete_after=DELETE_SECONDS,
-        )
-        return
+    # Hợp lệ -> cập nhật từ, cộng điểm, thông báo tự xóa
+    game["current_word"] = guess
+    game["used_words"].add(guess)
+    new_pts = add_score(message.author.id, POINTS_CORRECT)
 
-    # Hợp lệ -> cập nhật ván & cộng điểm (không ghi thêm vào TU_DIEN)
-    van["hien_tai"] = tu_moi
-    van["da_dung"].add(tu_moi)
-    tong = doi_diem(user_id, ten, +1)
-    await message.channel.send(
-        f"✅ **{tu_moi}** hợp lệ! {message.author.mention} +1 điểm (hiện: **{tong}**).",
-        delete_after=DELETE_SECONDS,
+    await send_temp(
+        message.channel,
+        f"✅ **{message.author.display_name}** nối **`{guess}`**! "
+        f"`+{POINTS_CORRECT}` điểm (hiện tại: `{new_pts}`).",
     )
 
 
-# --- Dummy server cho Render ---
-class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"OK")
-
-    def log_message(self, format, *args):
-        return
-
-
-def run_web():
-    port = int(os.environ.get("PORT", 10000))
-    HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
-
-
-threading.Thread(target=run_web, daemon=True).start()
-bot.run(TOKEN)
+if __name__ == "__main__":
+    if TOKEN == "DIEN_TOKEN_CUA_BAN_VAO_DAY":
+        raise RuntimeError("Hãy đặt biến môi trường DISCORD_TOKEN hoặc điền token vào bot.py")
+    bot.run(TOKEN)
