@@ -22,7 +22,26 @@ TU_CAM = {
 
 intents = discord.Intents.default()
 intents.message_content = True
+async def _health_handler(request):
+    return web.Response(text="Bot is running!")
 
+def _run_web_server():
+    port = int(os.environ.get("PORT", 10000))
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    app = web.Application()
+    app.router.add_get("/", _health_handler)
+
+    runner = web.AppRunner(app)
+    loop.run_until_complete(runner.setup())
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    loop.run_until_complete(site.start())
+    loop.run_forever()
+
+def start_keep_alive():
+    t = threading.Thread(target=_run_web_server, daemon=True)
+    t.start()
 bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 io_lock = threading.Lock()
 health_started = False
@@ -268,5 +287,6 @@ async def on_message(message: discord.Message):
     diem_moi = cap_nhat_diem(message.author, DIEM_CONG)
     await gui_tam(message.channel, f"✅ **{tu_nguoi_choi}** hợp lệ! +{DIEM_CONG} điểm cho **{message.author.display_name}** (tổng: {diem_moi}) — nối tiếp bằng **{parts[-1]}**.")
 
+start_keep_alive()
 
 bot.run(TOKEN)
