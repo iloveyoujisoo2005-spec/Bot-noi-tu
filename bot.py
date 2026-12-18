@@ -2,7 +2,7 @@ import os
 import sqlite3
 import discord
 from discord.ext import commands
-
+import random
 TOKEN = os.environ["DISCORD_TOKEN"]
 
 intents = discord.Intents.default()
@@ -51,15 +51,19 @@ async def on_ready():
     print(f"Bot đã online với tên: {bot.user}")
 
 @bot.command()
-async def batdau(ctx, *, tu_khoi_dau: str = "con mèo"):
+async def batdau(ctx, *, tu_dau: str = None):
     global tu_hien_tai, da_dung
-    tu = tu_khoi_dau.strip().lower()
-    if len(tu.split()) != 2:
-        await ctx.send("Vui lòng nhập một từ ghép gồm đúng 2 tiếng, ví dụ: `!batdau con mèo`")
-        return
+    if tu_dau:
+        tu = tu_dau.strip().lower()
+        if len(tu.split()) != 2:
+            await ctx.send("Từ khởi đầu phải gồm đúng 2 tiếng (ví dụ: `!batdau bầu trời`).")
+            return
+    else:
+        tu = random.choice(list(tudien)) if tudien else "con mèo"
+
     tu_hien_tai = tu
     da_dung = {tu}
-    await ctx.send(f"Bắt đầu nối từ! Từ khởi đầu là: **{tu_hien_tai}**")
+    await ctx.send(f"Bắt đầu nối từ! Từ khởi đầu là: **{tu}**")
 
 @bot.command()
 async def themtu(ctx, *, tu_moi: str):
