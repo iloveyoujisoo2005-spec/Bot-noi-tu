@@ -3,6 +3,7 @@ import sqlite3
 import discord
 from discord.ext import commands
 import random
+import threading
 TOKEN = os.environ["DISCORD_TOKEN"]
 
 intents = discord.Intents.default()
@@ -144,7 +145,6 @@ async def on_message(message):
         await message.channel.send(
             f"Hợp lệ! Nối tiếp bằng tiếng **{tu_nguoi_choi.split()[-1]}** (+1 điểm cho {message.author.display_name})."
         )
-import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
 class DummyHandler(BaseHTTPRequestHandler):
