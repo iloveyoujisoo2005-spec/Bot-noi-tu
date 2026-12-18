@@ -87,7 +87,18 @@ async def bxh(ctx):
     for i, (ten, so_diem) in enumerate(rows, start=1):
         msg += f"{i}. {ten} — {so_diem} điểm\n"
     await ctx.send(msg)
-
+@bot.command()
+async def diem(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    cursor.execute(
+        "SELECT so_diem FROM diem WHERE ten = ? OR ten = ?",
+        (target.display_name, target.name),
+    )
+    row = cursor.fetchone()
+    if not row:
+        await ctx.send(f"{target.display_name} chưa có điểm trong bảng.")
+        return
+    await ctx.send(f"**{target.display_name}** hiện có **{row[0]}** điểm.")
 @bot.event
 async def on_message(message):
     global tu_hien_tai, da_dung
