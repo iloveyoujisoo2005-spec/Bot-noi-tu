@@ -4,17 +4,17 @@ import random
 import re
 import sqlite3
 import threading
+from aiohttp import web
 import discord
 from discord.ext import commands
 
 TOKEN = os.environ["DISCORD_TOKEN"]
 TUDIEN_FILE = "tudien.txt"
-DELETE_AFTER = 5  # giây: thời gian thông báo tạm thời tự biến mất
+DELETE_AFTER = 5
 
 DIEM_CONG = 1
 DIEM_TRU = 1
 
-# Danh sách từ cấm cơ bản (có thể mở rộng thêm theo nhu cầu server)
 TU_CAM = {
     "dit", "du", "dm", "dmm", "vl", "vcl", "cc", "cl", "lon", "cac", "buoi",
     "địt", "đụ", "đm", "đmm", "lồn", "cặc", "buồi", "chó", "đĩ", "khốn", "óc chó",
@@ -24,9 +24,8 @@ intents = discord.Intents.default()
 intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
-
-# Khóa đồng bộ để tránh race-condition khi đọc/ghi file và DB
 io_lock = threading.Lock()
+health_started = False
 
 conn = sqlite3.connect("noitu.db", check_same_thread=False)
 cursor = conn.cursor()
@@ -47,16 +46,11 @@ def chuan_hoa_tu(text: str) -> str:
 def tai_tudien() -> set[str]:
     with io_lock:
         if not os.path.exists(TUDIEN_FILE):
-            with open(TUDIEN_FILE, "w", encoding="utf-8") as f:
+            with open(TUDIEN_FILE, "w", encoding="utf-8"):
                 pass
             return set()
         with open(TUDIEN_FILE, "r", encoding="utf-8") as f:
-            words = set()
-            for line in f:
-                w = chuan_hoa_tu(line)
-                if w:
-                    words.add(w)
-            return words
+            return {w for line in f if (w := chuan_hoa_tu(line))}
 
 
 def ghi_them_tu_tudien(word: str) -> None:
@@ -65,9 +59,8 @@ def ghi_them_tu_tudien(word: str) -> None:
             if os.path.exists(TUDIEN_FILE) and os.path.getsize(TUDIEN_FILE) > 0:
                 with open(TUDIEN_FILE, "rb") as rf:
                     rf.seek(-1, os.SEEK_END)
-                    last_byte = rf.read(1)
-                if last_byte != b"\n":
-                    f.write("\n")
+                    if rf.read(1) != b"\n":
+                        f.write("\n")
             f.write(f"{word}\n")
 
 
@@ -77,18 +70,13 @@ tudien: set[str] = tai_tudien()
 def la_tu_hop_le_de_them(word: str) -> tuple[bool, str]:
     if not word or len(word) < 2:
         return False, "từ quá ngắn"
-
     parts = word.split(" ")
     if len(parts) < 2:
         return False, "cần ít nhất 2 tiếng để nối từ"
-
-    # Chỉ cho phép chữ cái (bao gồm tiếng Việt) và khoảng trắng
     if not re.fullmatch(r"[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ ]+", word):
         return False, "chứa ký tự đặc biệt hoặc số"
-
     if word in TU_CAM or any(p in TU_CAM for p in parts):
         return False, "chứa từ ngữ không phù hợp"
-
     return True, ""
 
 
@@ -137,14 +125,33 @@ async def gui_tam(ctx_or_channel, content: str, delay: int = DELETE_AFTER) -> No
         pass
 
 
-# Trạng thái ván chơi theo từng kênh:
-# channel_id -> {"hien_tai": str, "da_dung": set[str]}
+async def start_health_server() -> None:
+    app = web.Application()
+    app.router.add_get("/", lambda req: web.Response(text="OK"))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 10000))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
+
 games: dict[int, dict] = {}
 
 
 @bot.event
 async def on_ready():
+    global health_started
+    if not health_started:
+        health_started = True
+        bot.loop.create_task(start_health_server())
     print(f"Bot đã đăng nhập: {bot.user} (ID: {bot.user.id})")
+
+
+@bot.event
+async def on_command_error(ctx: commands.Context, error):
+    if isinstance(error, commands.CommandNotFound):
+        return
+    raise error
 
 
 @bot.command(name="batdau")
@@ -164,26 +171,25 @@ async def batdau(ctx: commands.Context, *, tu_khoi_dau: str | None = None):
             await gui_tam(ctx, f"❌ Từ **{tu_dau}** không có trong từ điển, không thể bắt đầu!")
             return
 
-    games[ctx.channel.id] = {
-        "hien_tai": tu_dau,
-        "da_dung": {tu_dau},
-    }
+    games[ctx.channel.id] = {"hien_tai": tu_dau, "da_dung": {tu_dau}}
     cuoi = tu_dau.split(" ")[-1]
     await gui_tam(
         ctx,
         f"🎮 Bắt đầu nối từ! Từ đầu tiên: **{tu_dau}** — hãy nối từ bắt đầu bằng **{cuoi}**.",
         delay=10,
     )
+
+
 @bot.command(name="dung", aliases=["stop"])
 async def dung(ctx: commands.Context):
     game = games.pop(ctx.channel.id, None)
     if not game:
         await gui_tam(ctx, "ℹ️ Hiện không có ván nối từ nào đang chạy ở kênh này.")
         return
-
     await ctx.send(f"🛑 Đã dừng ván nối từ (từ cuối cùng: **{game['hien_tai']}**).")
 
-@bot.command(name="themtu")
+
+@bot.command(name="themtu", aliases=["them"])
 async def themtu(ctx: commands.Context, *, tu_moi: str | None = None):
     global tudien
     if not tu_moi:
@@ -208,8 +214,7 @@ async def themtu(ctx: commands.Context, *, tu_moi: str | None = None):
 @bot.command(name="diem")
 async def diem(ctx: commands.Context, member: discord.Member | None = None):
     target = member or ctx.author
-    so_diem = lay_diem(target.id)
-    await ctx.send(f"📊 Điểm của **{target.display_name}**: **{so_diem}**")
+    await ctx.send(f"📊 Điểm của **{target.display_name}**: **{lay_diem(target.id)}**")
 
 
 @bot.command(name="bxh")
@@ -218,7 +223,6 @@ async def bxh(ctx: commands.Context):
     if not rows:
         await ctx.send("🏆 Chưa có dữ liệu bảng xếp hạng.")
         return
-
     lines = ["🏆 **Bảng xếp hạng nối từ (Top 10)**"]
     for idx, (ten, so_diem) in enumerate(rows, start=1):
         lines.append(f"{idx}. **{ten}** — {so_diem} điểm")
@@ -229,8 +233,6 @@ async def bxh(ctx: commands.Context):
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
-
-    # Cho phép các lệnh !batdau, !themtu, !diem, !bxh hoạt động bình thường
     if message.content.startswith("!"):
         await bot.process_commands(message)
         return
@@ -243,48 +245,28 @@ async def on_message(message: discord.Message):
     if not tu_nguoi_choi:
         return
 
-    tu_hien_tai = game["hien_tai"]
-    chu_cuoi_can = tu_hien_tai.split(" ")[-1]
+    chu_cuoi_can = game["hien_tai"].split(" ")[-1]
     parts = tu_nguoi_choi.split(" ")
-    chu_dau_nguoi_choi = parts[0]
 
-    # 1. Kiểm tra có trong từ điển không
     if tu_nguoi_choi not in tudien:
         diem_moi = cap_nhat_diem(message.author, -DIEM_TRU)
-        await gui_tam(
-            message.channel,
-            f"❌ **{message.author.display_name}** nhập **{tu_nguoi_choi}** không có trong từ điển! (-{DIEM_TRU} điểm, hiện tại: {diem_moi})",
-        )
+        await gui_tam(message.channel, f"❌ **{message.author.display_name}** nhập **{tu_nguoi_choi}** không có trong từ điển! (-{DIEM_TRU} điểm, hiện tại: {diem_moi})")
         return
 
-    # 2. Kiểm tra luật nối âm tiết
-    if chu_dau_nguoi_choi != chu_cuoi_can:
+    if parts[0] != chu_cuoi_can:
         diem_moi = cap_nhat_diem(message.author, -DIEM_TRU)
-        await gui_tam(
-            message.channel,
-            f"❌ Sai luật nối! Cần bắt đầu bằng **{chu_cuoi_can}**. (-{DIEM_TRU} điểm, hiện tại: {diem_moi})",
-        )
+        await gui_tam(message.channel, f"❌ Sai luật nối! Cần bắt đầu bằng **{chu_cuoi_can}**. (-{DIEM_TRU} điểm, hiện tại: {diem_moi})")
         return
 
-    # 3. Kiểm tra trùng từ trong ván
     if tu_nguoi_choi in game["da_dung"]:
         diem_moi = cap_nhat_diem(message.author, -DIEM_TRU)
-        await gui_tam(
-            message.channel,
-            f"❌ Từ **{tu_nguoi_choi}** đã được dùng trong ván này! (-{DIEM_TRU} điểm, hiện tại: {diem_moi})",
-        )
+        await gui_tam(message.channel, f"❌ Từ **{tu_nguoi_choi}** đã được dùng trong ván này! (-{DIEM_TRU} điểm, hiện tại: {diem_moi})")
         return
 
-    # Hợp lệ -> cập nhật ván & cộng điểm
     game["hien_tai"] = tu_nguoi_choi
     game["da_dung"].add(tu_nguoi_choi)
     diem_moi = cap_nhat_diem(message.author, DIEM_CONG)
-    chu_cuoi_moi = parts[-1]
-
-    await gui_tam(
-        message.channel,
-        f"✅ **{tu_nguoi_choi}** hợp lệ! +{DIEM_CONG} điểm cho **{message.author.display_name}** (tổng: {diem_moi}) — nối tiếp bằng **{chu_cuoi_moi}**.",
-    )
+    await gui_tam(message.channel, f"✅ **{tu_nguoi_choi}** hợp lệ! +{DIEM_CONG} điểm cho **{message.author.display_name}** (tổng: {diem_moi}) — nối tiếp bằng **{parts[-1]}**.")
 
 
 bot.run(TOKEN)
