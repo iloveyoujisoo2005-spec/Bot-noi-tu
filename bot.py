@@ -174,8 +174,8 @@ async def on_message(message):
             await message.channel.send(f"Từ **{tu_nguoi_choi}** chưa có trong từ điển (-1 điểm)!")
             return
             print("DEBUG_BEFORE_CONG", tu_nguoi_choi, tu_nguoi_choi in tudien, flush=True)
-        tu_hien_tai = tu_nguoi_choi
-        da_dung.add(tu_nguoi_choi)
+            tu_hien_tai = tu_nguoi_choi
+            da_dung.add(tu_nguoi_choi)
             cong_diem(message.author.id, message.author.display_name)
             await message.channel.send(f"Hợp lệ! Nối tiếp bằng tiếng **{tu_nguoi_choi.split()[+1]}** (+1 điểm cho {message.author.display_name}).")
 from http.server import HTTPServer, BaseHTTPRequestHandler
