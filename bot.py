@@ -46,9 +46,11 @@ def cong_diem(user_id, ten, so_diem=1):
     row = cursor.fetchone()
     if row:
     cursor.execute(
-        "UPDATE diem
+        """
+        UPDATE diem
         SET ten = ?, so_diem = so_diem + ? 
-        WHERE user_id = ?",
+        WHERE user_id = ?
+        """,
         (ten, so_diem, user_id),
         )
     else:
