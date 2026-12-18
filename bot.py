@@ -54,26 +54,21 @@ def cong_diem(user_id, ten):
             (user_id, ten),
         )
     conn.commit()
-        if cac_tieng_moi[0] != cac_tieng_cu[-1]:
-            tru_diem(message.author.id, message.author.display_name, 1)
-            await message.channel.send(
-                f"Chưa đúng luật (-1 điểm)! Từ tiếp theo phải bắt đầu bằng tiếng **{cac_tieng_cu[-1]}**."
-            )
-            return
-
-        if tu_nguoi_choi in da_dung:
-            tru_diem(message.author.id, message.author.display_name, 1)
-            await message.channel.send(
-                f"Từ **{tu_nguoi_choi}** đã được dùng rồi (-1 điểm)!"
-            )
-            return
-
-        if tu_nguoi_choi not in tudien:
-            tru_diem(message.author.id, message.author.display_name, 1)
-            await message.channel.send(
-                f"Từ **{tu_nguoi_choi}** chưa có trong từ điển (-1 điểm)!"
-            )
-            return
+     def tru_diem(user_id, ten, so_diem=1):
+    cursor.execute(
+        """
+        UPDATE diem
+        SET ten = ?, so_diem = MAX(0, so_diem - ?)
+        WHERE user_id = ?
+        """,
+        (ten, so_diem, user_id),
+    )
+    if cursor.rowcount == 0:
+        cursor.execute(
+            "INSERT INTO diem (user_id, ten, so_diem) VALUES (?, ?, 0)",
+            (user_id, ten),
+        )
+    conn.commit()
 @bot.event
 async def on_ready():
     print(f"Bot đã online với tên: {bot.user}")
