@@ -194,7 +194,7 @@ async def batdau(ctx: commands.Context, *, tu_khoi_dau: str | None = None):
 
     games[ctx.channel.id] = {"hien_tai": tu_dau, "da_dung": {tu_dau}}
     cuoi = tu_dau.split(" ")[-1]
-    await gui_tam(
+    await ctx.send(
         ctx,
         f"🎮 Bắt đầu nối từ! Từ đầu tiên: **{tu_dau}** — hãy nối từ bắt đầu bằng **{cuoi}**."
     )
