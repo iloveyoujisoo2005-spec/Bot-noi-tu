@@ -8,7 +8,8 @@ from aiohttp import web
 import discord
 from discord.ext import commands
 
-TOKEN = os.environ["DISCORD_TOKEN"]
+TOKEN = os.getenv("DISCORD_TOKEN")
+DATABASE_URL = os.getenv("DATABASE_URL")  # Tùy chọn: postgresql://... (nếu có sẽ không mất điểm khi restart)
 TUDIEN_FILE = "tudien.txt"
 DELETE_AFTER = 5
 
@@ -20,44 +21,128 @@ TU_CAM = {
     "địt", "đụ", "đm", "đmm", "lồn", "cặc", "buồi", "chó", "đĩ", "khốn", "óc chó",
 }
 
+if not TOKEN:
+    raise ValueError("Thiếu biến môi trường DISCORD_TOKEN")
+
 intents = discord.Intents.default()
 intents.message_content = True
-async def _health_handler(request):
-    return web.Response(text="Bot is running!")
 
-def _run_web_server():
-    port = int(os.environ.get("PORT", 10000))
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
-    app = web.Application()
-    app.router.add_get("/", _health_handler)
-
-    runner = web.AppRunner(app)
-    loop.run_until_complete(runner.setup())
-    site = web.TCPSite(runner, "0.0.0.0", port)
-    loop.run_until_complete(site.start())
-    loop.run_forever()
-
-def start_keep_alive():
-    t = threading.Thread(target=_run_web_server, daemon=True)
-    t.start()
 bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 io_lock = threading.Lock()
 health_started = False
 
-conn = sqlite3.connect("noitu.db", check_same_thread=False)
-cursor = conn.cursor()
-cursor.execute("""
-    CREATE TABLE IF NOT EXISTS diem (
-        user_id INTEGER PRIMARY KEY,
-        ten TEXT,
-        so_diem INTEGER DEFAULT 0
+# ==========================================
+# LƯU ĐIỂM (PostgreSQL nếu có DATABASE_URL, fallback SQLite)
+# ==========================================
+USE_POSTGRES = bool(DATABASE_URL)
+pg_pool = None
+sqlite_conn = None
+sqlite_cursor = None
+
+if not USE_POSTGRES:
+    sqlite_conn = sqlite3.connect("noitu.db", check_same_thread=False)
+    sqlite_cursor = sqlite_conn.cursor()
+    sqlite_cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS diem (
+            user_id BIGINT PRIMARY KEY,
+            ten TEXT,
+            so_diem BIGINT DEFAULT 0
+        )
+        """
     )
-""")
-conn.commit()
+    sqlite_conn.commit()
 
 
+async def init_score_db() -> None:
+    global pg_pool
+    if not USE_POSTGRES:
+        return
+    import asyncpg
+
+    pg_pool = await asyncpg.create_pool(dsn=DATABASE_URL, min_size=1, max_size=5)
+    async with pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS diem (
+                user_id BIGINT PRIMARY KEY,
+                ten TEXT,
+                so_diem BIGINT NOT NULL DEFAULT 0
+            )
+            """
+        )
+
+
+async def cap_nhat_diem(user: discord.abc.User, delta: int) -> int:
+    if USE_POSTGRES and pg_pool is not None:
+        async with pg_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO diem (user_id, ten, so_diem)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (user_id)
+                DO UPDATE SET
+                    ten = EXCLUDED.ten,
+                    so_diem = diem.so_diem + EXCLUDED.so_diem
+                RETURNING so_diem
+                """,
+                user.id,
+                user.display_name,
+                delta,
+            )
+            return int(row["so_diem"])
+
+    with io_lock:
+        sqlite_cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user.id,))
+        row = sqlite_cursor.fetchone()
+        if row is None:
+            diem_moi = delta
+            sqlite_cursor.execute(
+                "INSERT INTO diem (user_id, ten, so_diem) VALUES (?, ?, ?)",
+                (user.id, user.display_name, diem_moi),
+            )
+        else:
+            diem_moi = row[0] + delta
+            sqlite_cursor.execute(
+                "UPDATE diem SET ten = ?, so_diem = ? WHERE user_id = ?",
+                (user.display_name, diem_moi, user.id),
+            )
+        sqlite_conn.commit()
+        return diem_moi
+
+
+async def lay_diem(user_id: int) -> int:
+    if USE_POSTGRES and pg_pool is not None:
+        async with pg_pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT so_diem FROM diem WHERE user_id = $1", user_id)
+            return int(row["so_diem"]) if row else 0
+
+    with io_lock:
+        sqlite_cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
+        row = sqlite_cursor.fetchone()
+        return row[0] if row else 0
+
+
+async def lay_bxh(limit: int = 10) -> list[tuple[str, int]]:
+    if USE_POSTGRES and pg_pool is not None:
+        async with pg_pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT ten, so_diem FROM diem ORDER BY so_diem DESC, user_id ASC LIMIT $1",
+                limit,
+            )
+            return [(r["ten"], int(r["so_diem"])) for r in rows]
+
+    with io_lock:
+        sqlite_cursor.execute(
+            "SELECT ten, so_diem FROM diem ORDER BY so_diem DESC, user_id ASC LIMIT ?",
+            (limit,),
+        )
+        return sqlite_cursor.fetchall()
+
+
+# ==========================================
+# TỪ ĐIỂN
+# ==========================================
 def chuan_hoa_tu(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
 
@@ -74,12 +159,14 @@ def tai_tudien() -> set[str]:
 
 def ghi_them_tu_tudien(word: str) -> None:
     with io_lock:
+        need_newline = False
+        if os.path.exists(TUDIEN_FILE) and os.path.getsize(TUDIEN_FILE) > 0:
+            with open(TUDIEN_FILE, "rb") as rf:
+                rf.seek(-1, os.SEEK_END)
+                need_newline = rf.read(1) != b"\n"
         with open(TUDIEN_FILE, "a", encoding="utf-8") as f:
-            if os.path.exists(TUDIEN_FILE) and os.path.getsize(TUDIEN_FILE) > 0:
-                with open(TUDIEN_FILE, "rb") as rf:
-                    rf.seek(-1, os.SEEK_END)
-                    if rf.read(1) != b"\n":
-                        f.write("\n")
+            if need_newline:
+                f.write("\n")
             f.write(f"{word}\n")
 
 
@@ -92,47 +179,14 @@ def la_tu_hop_le_de_them(word: str) -> tuple[bool, str]:
     parts = word.split(" ")
     if len(parts) < 2:
         return False, "cần ít nhất 2 tiếng để nối từ"
-    if not re.fullmatch(r"[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ ]+", word):
+    if not re.fullmatch(
+        r"[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ ]+",
+        word,
+    ):
         return False, "chứa ký tự đặc biệt hoặc số"
     if word in TU_CAM or any(p in TU_CAM for p in parts):
         return False, "chứa từ ngữ không phù hợp"
     return True, ""
-
-
-def cap_nhat_diem(user: discord.abc.User, delta: int) -> int:
-    with io_lock:
-        cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user.id,))
-        row = cursor.fetchone()
-        if row is None:
-            diem_moi = delta
-            cursor.execute(
-                "INSERT INTO diem (user_id, ten, so_diem) VALUES (?, ?, ?)",
-                (user.id, user.display_name, diem_moi),
-            )
-        else:
-            diem_moi = row[0] + delta
-            cursor.execute(
-                "UPDATE diem SET ten = ?, so_diem = ? WHERE user_id = ?",
-                (user.display_name, diem_moi, user.id),
-            )
-        conn.commit()
-        return diem_moi
-
-
-def lay_diem(user_id: int) -> int:
-    with io_lock:
-        cursor.execute("SELECT so_diem FROM diem WHERE user_id = ?", (user_id,))
-        row = cursor.fetchone()
-        return row[0] if row else 0
-
-
-def lay_bxh(limit: int = 10) -> list[tuple[str, int]]:
-    with io_lock:
-        cursor.execute(
-            "SELECT ten, so_diem FROM diem ORDER BY so_diem DESC, user_id ASC LIMIT ?",
-            (limit,),
-        )
-        return cursor.fetchall()
 
 
 async def gui_tam(ctx_or_channel, content: str, delay: int = DELETE_AFTER) -> None:
@@ -146,17 +200,24 @@ async def gui_tam(ctx_or_channel, content: str, delay: int = DELETE_AFTER) -> No
 
 async def start_health_server() -> None:
     app = web.Application()
-    app.router.add_get("/", lambda req: web.Response(text="OK"))
+    app.router.add_get("/", lambda req: web.Response(text="Bot is running!"))
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.environ.get("PORT", 10000))
     site = web.TCPSite(runner, "0.0.0.0", port)
     try:
         await site.start()
-    except OSError:
-        pass
+        print(f"Health server đang chạy ở cổng {port}")
+    except OSError as e:
+        print(f"Không mở được health server cổng {port}: {e}")
+
 
 games: dict[int, dict] = {}
+
+
+@bot.event
+async def setup_hook():
+    await init_score_db()
 
 
 @bot.event
@@ -165,7 +226,8 @@ async def on_ready():
     if not health_started:
         health_started = True
         bot.loop.create_task(start_health_server())
-    print(f"Bot đã đăng nhập: {bot.user} (ID: {bot.user.id})")
+    mode = "PostgreSQL" if USE_POSTGRES else "SQLite (noitu.db)"
+    print(f"Bot đã đăng nhập: {bot.user} (ID: {bot.user.id}) | DB: {mode}")
 
 
 @bot.event
@@ -195,7 +257,6 @@ async def batdau(ctx: commands.Context, *, tu_khoi_dau: str | None = None):
     games[ctx.channel.id] = {"hien_tai": tu_dau, "da_dung": {tu_dau}}
     cuoi = tu_dau.split(" ")[-1]
     await ctx.send(
-        ctx,
         f"🎮 Bắt đầu nối từ! Từ đầu tiên: **{tu_dau}** — hãy nối từ bắt đầu bằng **{cuoi}**."
     )
 
@@ -234,12 +295,13 @@ async def themtu(ctx: commands.Context, *, tu_moi: str | None = None):
 @bot.command(name="diem")
 async def diem(ctx: commands.Context, member: discord.Member | None = None):
     target = member or ctx.author
-    await ctx.send(f"📊 Điểm của **{target.display_name}**: **{lay_diem(target.id)}**")
+    so_diem = await lay_diem(target.id)
+    await ctx.send(f"📊 Điểm của **{target.display_name}**: **{so_diem}**")
 
 
 @bot.command(name="bxh")
 async def bxh(ctx: commands.Context):
-    rows = lay_bxh(10)
+    rows = await lay_bxh(10)
     if not rows:
         await ctx.send("🏆 Chưa có dữ liệu bảng xếp hạng.")
         return
@@ -269,25 +331,36 @@ async def on_message(message: discord.Message):
     parts = tu_nguoi_choi.split(" ")
 
     if tu_nguoi_choi not in tudien:
-        diem_moi = cap_nhat_diem(message.author, -DIEM_TRU)
-        await gui_tam(message.channel, f"❌ **{message.author.display_name}** nhập **{tu_nguoi_choi}** không có trong từ điển! (-{DIEM_TRU} điểm, hiện tại: {diem_moi})")
+        diem_moi = await cap_nhat_diem(message.author, -DIEM_TRU)
+        await gui_tam(
+            message.channel,
+            f"❌ **{message.author.display_name}** nhập **{tu_nguoi_choi}** không có trong từ điển! (-{DIEM_TRU} điểm, hiện tại: {diem_moi})",
+        )
         return
 
     if parts[0] != chu_cuoi_can:
-        diem_moi = cap_nhat_diem(message.author, -DIEM_TRU)
-        await gui_tam(message.channel, f"❌ Sai luật nối! Cần bắt đầu bằng **{chu_cuoi_can}**. (-{DIEM_TRU} điểm, hiện tại: {diem_moi})")
+        diem_moi = await cap_nhat_diem(message.author, -DIEM_TRU)
+        await gui_tam(
+            message.channel,
+            f"❌ Sai luật nối! Cần bắt đầu bằng **{chu_cuoi_can}**. (-{DIEM_TRU} điểm, hiện tại: {diem_moi})",
+        )
         return
 
     if tu_nguoi_choi in game["da_dung"]:
-        diem_moi = cap_nhat_diem(message.author, -DIEM_TRU)
-        await gui_tam(message.channel, f"❌ Từ **{tu_nguoi_choi}** đã được dùng trong ván này! (-{DIEM_TRU} điểm, hiện tại: {diem_moi})")
+        diem_moi = await cap_nhat_diem(message.author, -DIEM_TRU)
+        await gui_tam(
+            message.channel,
+            f"❌ Từ **{tu_nguoi_choi}** đã được dùng trong ván này! (-{DIEM_TRU} điểm, hiện tại: {diem_moi})",
+        )
         return
 
     game["hien_tai"] = tu_nguoi_choi
     game["da_dung"].add(tu_nguoi_choi)
-    diem_moi = cap_nhat_diem(message.author, DIEM_CONG)
-    await gui_tam(message.channel, f"✅ **{tu_nguoi_choi}** hợp lệ! +{DIEM_CONG} điểm cho **{message.author.display_name}** (tổng: {diem_moi}) — nối tiếp bằng **{parts[-1]}**.")
+    diem_moi = await cap_nhat_diem(message.author, DIEM_CONG)
+    await gui_tam(
+        message.channel,
+        f"✅ **{tu_nguoi_choi}** hợp lệ! +{DIEM_CONG} điểm cho **{message.author.display_name}** (tổng: {diem_moi}) — nối tiếp bằng **{parts[-1]}**.",
+    )
 
-start_keep_alive()
 
 bot.run(TOKEN)
