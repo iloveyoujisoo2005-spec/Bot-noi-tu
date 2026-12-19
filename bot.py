@@ -194,8 +194,7 @@ async def batdau(ctx: commands.Context, *, tu_khoi_dau: str | None = None):
     cuoi = tu_dau.split(" ")[-1]
     await gui_tam(
         ctx,
-        f"🎮 Bắt đầu nối từ! Từ đầu tiên: **{tu_dau}** — hãy nối từ bắt đầu bằng **{cuoi}**.",
-        delay=10,
+        f"🎮 Bắt đầu nối từ! Từ đầu tiên: **{tu_dau}** — hãy nối từ bắt đầu bằng **{cuoi}**."
     )
 
 
