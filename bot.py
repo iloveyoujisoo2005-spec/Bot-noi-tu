@@ -151,8 +151,10 @@ async def start_health_server() -> None:
     await runner.setup()
     port = int(os.environ.get("PORT", 10000))
     site = web.TCPSite(runner, "0.0.0.0", port)
-    await site.start()
-
+    try:
+        await site.start()
+    except OSError:
+        pass
 
 games: dict[int, dict] = {}
 
