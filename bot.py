@@ -32,7 +32,7 @@ io_lock = threading.Lock()
 health_started = False
 
 # ==========================================
-# LƯU ĐIỂM (PostgreSQL nếu có DATABASE_URL, fallback SQLite)
+# LƯU ĐIỂM & TỪ ĐIỂN (PostgreSQL nếu có DATABASE_URL, fallback SQLite + tudien.txt)
 # ==========================================
 USE_POSTGRES = bool(DATABASE_URL)
 pg_pool = None
@@ -54,10 +54,44 @@ if not USE_POSTGRES:
     sqlite_conn.commit()
 
 
-async def init_score_db() -> None:
-    global pg_pool
+def chuan_hoa_tu(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def tai_tudien_file() -> set[str]:
+    with io_lock:
+        if not os.path.exists(TUDIEN_FILE):
+            with open(TUDIEN_FILE, "w", encoding="utf-8"):
+                pass
+            return set()
+        with open(TUDIEN_FILE, "r", encoding="utf-8") as f:
+            return {w for line in f if (w := chuan_hoa_tu(line))}
+
+
+def ghi_them_tu_tudien_file(word: str) -> None:
+    with io_lock:
+        need_newline = False
+        if os.path.exists(TUDIEN_FILE) and os.path.getsize(TUDIEN_FILE) > 0:
+            with open(TUDIEN_FILE, "rb") as rf:
+                rf.seek(-1, os.SEEK_END)
+                need_newline = rf.read(1) != b"\n"
+        with open(TUDIEN_FILE, "a", encoding="utf-8") as f:
+            if need_newline:
+                f.write("\n")
+            f.write(f"{word}\n")
+
+
+tudien: set[str] = tai_tudien_file()
+
+
+async def init_db() -> None:
+    global pg_pool, tudien
+    file_words = tai_tudien_file()
+
     if not USE_POSTGRES:
+        tudien = file_words
         return
+
     import asyncpg
 
     pg_pool = await asyncpg.create_pool(dsn=DATABASE_URL, min_size=1, max_size=5)
@@ -71,6 +105,41 @@ async def init_score_db() -> None:
             )
             """
         )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tudien (
+                tu TEXT PRIMARY KEY
+            )
+            """
+        )
+
+        # Đồng bộ từ trong file lên PostgreSQL (nếu có từ mới từ deploy/git)
+        if file_words:
+            await conn.executemany(
+                "INSERT INTO tudien (tu) VALUES ($1) ON CONFLICT (tu) DO NOTHING",
+                [(w,) for w in file_words],
+            )
+
+        rows = await conn.fetch("SELECT tu FROM tudien")
+        db_words = {chuan_hoa_tu(r["tu"]) for r in rows if r["tu"]}
+
+        # Đồng bộ từ từ PostgreSQL ngược về tudien.txt (phòng trường hợp container reset file)
+        missing_in_file = sorted(db_words - file_words)
+        for w in missing_in_file:
+            ghi_them_tu_tudien_file(w)
+
+        tudien = db_words | file_words
+
+
+async def them_tu_vao_he_thong(word: str) -> None:
+    ghi_them_tu_tudien_file(word)
+    if USE_POSTGRES and pg_pool is not None:
+        async with pg_pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO tudien (tu) VALUES ($1) ON CONFLICT (tu) DO NOTHING",
+                word,
+            )
+    tudien.add(word)
 
 
 async def cap_nhat_diem(user: discord.abc.User, delta: int) -> int:
@@ -140,39 +209,6 @@ async def lay_bxh(limit: int = 10) -> list[tuple[str, int]]:
         return sqlite_cursor.fetchall()
 
 
-# ==========================================
-# TỪ ĐIỂN
-# ==========================================
-def chuan_hoa_tu(text: str) -> str:
-    return re.sub(r"\s+", " ", text.strip().lower())
-
-
-def tai_tudien() -> set[str]:
-    with io_lock:
-        if not os.path.exists(TUDIEN_FILE):
-            with open(TUDIEN_FILE, "w", encoding="utf-8"):
-                pass
-            return set()
-        with open(TUDIEN_FILE, "r", encoding="utf-8") as f:
-            return {w for line in f if (w := chuan_hoa_tu(line))}
-
-
-def ghi_them_tu_tudien(word: str) -> None:
-    with io_lock:
-        need_newline = False
-        if os.path.exists(TUDIEN_FILE) and os.path.getsize(TUDIEN_FILE) > 0:
-            with open(TUDIEN_FILE, "rb") as rf:
-                rf.seek(-1, os.SEEK_END)
-                need_newline = rf.read(1) != b"\n"
-        with open(TUDIEN_FILE, "a", encoding="utf-8") as f:
-            if need_newline:
-                f.write("\n")
-            f.write(f"{word}\n")
-
-
-tudien: set[str] = tai_tudien()
-
-
 def la_tu_hop_le_de_them(word: str) -> tuple[bool, str]:
     if not word or len(word) < 2:
         return False, "từ quá ngắn"
@@ -226,14 +262,14 @@ games: dict[int, dict] = {}
 async def setup_hook():
     print(f"DISCORD_TOKEN length: {len(TOKEN)}")
     await start_health_server()
-    await init_score_db()
+    await init_db()
 
 
 @bot.event
 async def on_ready():
     await start_health_server()
     mode = "PostgreSQL" if USE_POSTGRES else "SQLite (noitu.db)"
-    print(f"Bot đã đăng nhập: {bot.user} (ID: {bot.user.id}) | DB: {mode}")
+    print(f"Bot đã đăng nhập: {bot.user} (ID: {bot.user.id}) | DB: {mode} | Từ điển: {len(tudien)} từ")
 
 
 @bot.event
@@ -245,14 +281,11 @@ async def on_command_error(ctx: commands.Context, error):
 
 @bot.command(name="batdau")
 async def batdau(ctx: commands.Context, *, tu_khoi_dau: str | None = None):
-    global tudien
     if not tudien:
-        tudien = tai_tudien()
+        await gui_tam(ctx, "❌ Từ điển đang trống! Dùng `!them <từ>` để thêm từ trước.")
+        return
 
     if tu_khoi_dau is None:
-        if not tudien:
-            await gui_tam(ctx, "❌ Từ điển (`tudien.txt`) đang trống! Dùng `!themtu <từ>` để thêm từ trước.")
-            return
         tu_dau = random.choice(list(tudien))
     else:
         tu_dau = chuan_hoa_tu(tu_khoi_dau)
@@ -278,9 +311,8 @@ async def dung(ctx: commands.Context):
 
 @bot.command(name="themtu", aliases=["them"])
 async def themtu(ctx: commands.Context, *, tu_moi: str | None = None):
-    global tudien
     if not tu_moi:
-        await gui_tam(ctx, "⚠️ Cú pháp: `!themtu <từ cần thêm>`")
+        await gui_tam(ctx, "⚠️ Cú pháp: `!them <từ cần thêm>`")
         return
 
     word = chuan_hoa_tu(tu_moi)
@@ -290,12 +322,16 @@ async def themtu(ctx: commands.Context, *, tu_moi: str | None = None):
         return
 
     if word in tudien:
-        await gui_tam(ctx, f"ℹ️ Từ **{word}** đã có sẵn trong `tudien.txt`.")
+        await gui_tam(ctx, f"ℹ️ Từ **{word}** đã có sẵn trong từ điển.")
         return
 
-    ghi_them_tu_tudien(word)
-    tudien.add(word)
-    await gui_tam(ctx, f"✅ Đã thêm từ **{word}** vào `tudien.txt`.")
+    await them_tu_vao_he_thong(word)
+    await gui_tam(ctx, f"✅ Đã thêm từ **{word}** vào từ điển (hợp lệ ngay cho ván này và các ván sau).")
+
+
+@bot.command(name="tudien")
+async def xem_tudien(ctx: commands.Context):
+    await ctx.send(f"📚 Từ điển hiện có **{len(tudien)}** từ.")
 
 
 @bot.command(name="diem")
