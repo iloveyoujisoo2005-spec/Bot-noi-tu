@@ -8,8 +8,8 @@ from aiohttp import web
 import discord
 from discord.ext import commands
 
-TOKEN = os.getenv("DISCORD_TOKEN")
-DATABASE_URL = os.getenv("DATABASE_URL")  # Tùy chọn: postgresql://... (nếu có sẽ không mất điểm khi restart)
+TOKEN = (os.getenv("DISCORD_TOKEN") or "").strip()
+DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip() or None  # Tùy chọn: postgresql://...
 TUDIEN_FILE = "tudien.txt"
 DELETE_AFTER = 5
 
@@ -22,7 +22,7 @@ TU_CAM = {
 }
 
 if not TOKEN:
-    raise ValueError("Thiếu biến môi trường DISCORD_TOKEN")
+    raise ValueError("Thiếu hoặc rỗng biến môi trường DISCORD_TOKEN")
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -199,8 +199,14 @@ async def gui_tam(ctx_or_channel, content: str, delay: int = DELETE_AFTER) -> No
 
 
 async def start_health_server() -> None:
+    global health_started
+    if health_started:
+        return
+    health_started = True
+
     app = web.Application()
     app.router.add_get("/", lambda req: web.Response(text="Bot is running!"))
+    app.router.add_get("/health", lambda req: web.Response(text="ok"))
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.environ.get("PORT", 10000))
@@ -209,6 +215,7 @@ async def start_health_server() -> None:
         await site.start()
         print(f"Health server đang chạy ở cổng {port}")
     except OSError as e:
+        health_started = False
         print(f"Không mở được health server cổng {port}: {e}")
 
 
@@ -217,15 +224,14 @@ games: dict[int, dict] = {}
 
 @bot.event
 async def setup_hook():
+    print(f"DISCORD_TOKEN length: {len(TOKEN)}")
+    await start_health_server()
     await init_score_db()
 
 
 @bot.event
 async def on_ready():
-    global health_started
-    if not health_started:
-        health_started = True
-        bot.loop.create_task(start_health_server())
+    await start_health_server()
     mode = "PostgreSQL" if USE_POSTGRES else "SQLite (noitu.db)"
     print(f"Bot đã đăng nhập: {bot.user} (ID: {bot.user.id}) | DB: {mode}")
 
@@ -234,7 +240,7 @@ async def on_ready():
 async def on_command_error(ctx: commands.Context, error):
     if isinstance(error, commands.CommandNotFound):
         return
-    raise error
+    print(f"Lỗi lệnh {ctx.command}: {error}")
 
 
 @bot.command(name="batdau")
