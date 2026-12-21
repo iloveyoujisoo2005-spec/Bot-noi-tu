@@ -15,6 +15,8 @@ DELETE_AFTER = 5
 
 DIEM_CONG = 1
 DIEM_TRU = 1
+DIEM_THANG = 3  # Thưởng thêm cho người nối từ cuối cùng khi không ai nối tiếp được (đặt 0 nếu không thưởng)
+SO_GOI_Y = 5
 
 TU_CAM = {
     "dit", "du", "dm", "dmm", "vl", "vcl", "cc", "cl", "lon", "cac", "buoi",
@@ -223,6 +225,23 @@ def la_tu_hop_le_de_them(word: str) -> tuple[bool, str]:
     return True, ""
 
 
+def lay_ds_noi_tiep(chu_cuoi_can: str, da_dung: set[str]) -> list[str]:
+    return [
+        tu
+        for tu in tudien
+        if tu not in da_dung and tu.split(" ")[0] == chu_cuoi_can
+    ]
+
+
+def lay_goi_y(game: dict, limit: int = SO_GOI_Y) -> tuple[str, list[str]]:
+    chu_cuoi_can = game["hien_tai"].split(" ")[-1]
+    ung_vien = lay_ds_noi_tiep(chu_cuoi_can, game["da_dung"])
+    if not ung_vien:
+        return chu_cuoi_can, []
+    random.shuffle(ung_vien)
+    return chu_cuoi_can, ung_vien[:limit]
+
+
 async def gui_tam(ctx_or_channel, content: str, delay: int = DELETE_AFTER) -> None:
     msg = await ctx_or_channel.send(content)
     await asyncio.sleep(delay)
@@ -291,7 +310,11 @@ async def batdau(ctx: commands.Context, *, tu_khoi_dau: str | None = None):
             await gui_tam(ctx, f"❌ Từ **{tu_dau}** không có trong từ điển, không thể bắt đầu!")
             return
 
-    games[ctx.channel.id] = {"hien_tai": tu_dau, "da_dung": {tu_dau}}
+    games[ctx.channel.id] = {
+        "hien_tai": tu_dau,
+        "da_dung": {tu_dau},
+        "nguoi_choi_cuoi": None,
+    }
     cuoi = tu_dau.split(" ")[-1]
     await ctx.send(
         f"🎮 Bắt đầu nối từ! Từ đầu tiên: **{tu_dau}** — hãy nối từ bắt đầu bằng **{cuoi}**."
@@ -304,7 +327,14 @@ async def dung(ctx: commands.Context):
     if not game:
         await gui_tam(ctx, "ℹ️ Hiện không có ván nối từ nào đang chạy ở kênh này.")
         return
-    await ctx.send(f"🛑 Đã dừng ván nối từ (từ cuối cùng: **{game['hien_tai']}**).")
+    winner: discord.Member | None = game.get("nguoi_choi_cuoi")
+    if winner is not None:
+        await ctx.send(
+            f"🛑 Đã dừng ván nối từ (từ cuối cùng: **{game['hien_tai']}**).\n"
+            f"🎉 Chúc mừng {winner.mention} đã là người nối từ cuối cùng!"
+        )
+    else:
+        await ctx.send(f"🛑 Đã dừng ván nối từ (từ cuối cùng: **{game['hien_tai']}**).")
 
 
 @bot.command(name="themtu", aliases=["them"])
@@ -330,6 +360,29 @@ async def themtu(ctx: commands.Context, *, tu_moi: str | None = None):
 @bot.command(name="tudien")
 async def xem_tudien(ctx: commands.Context):
     await ctx.send(f"📚 Từ điển hiện có **{len(tudien)}** từ.")
+
+
+@bot.command(name="goiy", aliases=["hint", "gy"])
+async def goiy(ctx: commands.Context):
+    game = games.get(ctx.channel.id)
+    if not game:
+        await gui_tam(ctx, "ℹ️ Hiện không có ván nối từ nào đang chạy ở kênh này.")
+        return
+
+    chu_cuoi_can, ds_goi_y = lay_goi_y(game)
+    if not ds_goi_y:
+        await gui_tam(
+            ctx,
+            f"😅 Hết từ gợi ý bắt đầu bằng **{chu_cuoi_can}** (hoặc đã dùng hết). Dùng `!them <từ>` hoặc `!dung`.",
+        )
+        return
+
+    formatted = ", ".join(f"**{tu}**" for tu in ds_goi_y)
+    await gui_tam(
+        ctx,
+        f"💡 Gợi ý nối tiếp **{chu_cuoi_can}**: {formatted}",
+        delay=10,
+    )
 
 
 @bot.command(name="diem")
@@ -396,10 +449,28 @@ async def on_message(message: discord.Message):
 
     game["hien_tai"] = tu_nguoi_choi
     game["da_dung"].add(tu_nguoi_choi)
+    game["nguoi_choi_cuoi"] = message.author
     diem_moi = await cap_nhat_diem(message.author, DIEM_CONG)
+
+    tieng_cuoi_moi = parts[-1]
+    con_tu_noi_tiep = bool(lay_ds_noi_tiep(tieng_cuoi_moi, game["da_dung"]))
+
+    if not con_tu_noi_tiep:
+        games.pop(message.channel.id, None)
+        if DIEM_THANG > 0:
+            diem_moi = await cap_nhat_diem(message.author, DIEM_THANG)
+            thuong_text = f" (+{DIEM_THANG} thưởng thắng, tổng: {diem_moi})"
+        else:
+            thuong_text = f" (tổng: {diem_moi})"
+        await message.channel.send(
+            f"✅ **{tu_nguoi_choi}** hợp lệ! Không còn từ nào bắt đầu bằng **{tieng_cuoi_moi}** để nối tiếp.\n"
+            f"🏆 **Ván kết thúc!** Chúc mừng {message.author.mention} đã chiến thắng{thuong_text}!"
+        )
+        return
+
     await gui_tam(
         message.channel,
-        f"✅ **{tu_nguoi_choi}** hợp lệ! +{DIEM_CONG} điểm cho **{message.author.display_name}** (tổng: {diem_moi}) — nối tiếp bằng **{parts[-1]}**.",
+        f"✅ **{tu_nguoi_choi}** hợp lệ! +{DIEM_CONG} điểm cho **{message.author.display_name}** (tổng: {diem_moi}) — nối tiếp bằng **{tieng_cuoi_moi}**.",
     )
 
 
