@@ -113,7 +113,6 @@ async def init_db() -> None:
             """
         )
 
-        # Đồng bộ từ trong file lên PostgreSQL (nếu có từ mới từ deploy/git)
         if file_words:
             await conn.executemany(
                 "INSERT INTO tudien (tu) VALUES ($1) ON CONFLICT (tu) DO NOTHING",
@@ -123,7 +122,6 @@ async def init_db() -> None:
         rows = await conn.fetch("SELECT tu FROM tudien")
         db_words = {chuan_hoa_tu(r["tu"]) for r in rows if r["tu"]}
 
-        # Đồng bộ từ từ PostgreSQL ngược về tudien.txt (phòng trường hợp container reset file)
         missing_in_file = sorted(db_words - file_words)
         for w in missing_in_file:
             ghi_them_tu_tudien_file(w)
